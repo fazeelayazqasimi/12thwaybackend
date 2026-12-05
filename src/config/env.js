@@ -18,6 +18,7 @@ module.exports = {
   jwtSecret: process.env.JWT_SECRET || 'insecure-development-secret',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   nodeEnv: process.env.NODE_ENV || 'development',
-  clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
+  clientOrigin:
+    process.env.CLIENT_ORIGIN || 'http://localhost:5173,https://12thwayfrontend.vercel.app',
   isProd: (process.env.NODE_ENV || 'development') === 'production',
 };
