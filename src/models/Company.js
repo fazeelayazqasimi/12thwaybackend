@@ -27,6 +27,11 @@ const companySchema = new mongoose.Schema(
     currency: { type: String, default: 'PKR', uppercase: true },
     fiscalYearStartMonth: { type: Number, default: 1, min: 1, max: 12 },
     brandColor: { type: String, default: '#800000' },
+    industryType: {
+      type: String,
+      enum: ['Food', 'Clothing/Fashion', 'Software House', 'Digital Marketing', 'Construction', 'Manufacturing', 'Medical/Pharmacy', 'Education', 'Logistics', 'Real Estate', 'Steel Mills', 'Other'],
+      default: 'Other',
+    },
     status: {
       type: String,
       enum: ['active', 'inactive', 'suspended', 'expired'],

@@ -7,6 +7,7 @@ const { nextNumber } = require('../services/sequenceService');
 const { computeDocumentTotals, postPurchaseOrder } = require('../services/postingService');
 const { toDecimal128, toDecimal } = require('../utils/money');
 const { logActivity } = require('../services/auditService');
+const { sanitizeCustomFields, getDocConfig } = require('../utils/documentCustomFields');
 
 const base = buildCrud(PurchaseOrder, {
   searchFields: ['purchaseNumber', 'notes'],
@@ -52,13 +53,15 @@ function applyTotals(items, discount) {
 }
 
 const create = asyncHandler(async (req, res) => {
-  const { items = [], discount = 0, ...rest } = req.body;
+  const { items = [], discount = 0, customFields: rawCustomFields, ...rest } = req.body;
   if (!items.length) throw ApiError.badRequest('At least one line item is required');
   if (!rest.vendorId) throw ApiError.badRequest('A vendor is required');
 
   const normalized = normalizeItems(items);
   const { totals, lines } = applyTotals(normalized, discount);
   const purchaseNumber = rest.purchaseNumber || (await nextNumber(req.companyId, 'purchase', 'PO'));
+  const custom = sanitizeCustomFields(getDocConfig(req.company, 'purchaseOrder'), rawCustomFields, { forForm: true });
+  if (custom.errors.length) throw ApiError.badRequest(custom.errors[0]);
 
   const purchaseOrder = await PurchaseOrder.create({
     ...rest,
@@ -69,6 +72,7 @@ const create = asyncHandler(async (req, res) => {
     taxTotal: toDecimal128(totals.taxTotal),
     discount: toDecimal128(totals.discount),
     total: toDecimal128(totals.total),
+    customFields: custom.value,
     status: rest.status && ['draft', 'ordered'].includes(rest.status) ? rest.status : 'draft',
     createdBy: req.user._id,
   });
@@ -90,7 +94,7 @@ const update = asyncHandler(async (req, res) => {
     throw ApiError.badRequest('Only draft or ordered purchase orders can be edited');
   }
 
-  const { items, discount, companyId, ...rest } = req.body;
+  const { items, discount, companyId, customFields: rawCustomFields, ...rest } = req.body;
   if (items) {
     const normalized = normalizeItems(items);
     const { totals, lines } = applyTotals(normalized, discount ?? purchaseOrder.discount);
@@ -99,6 +103,12 @@ const update = asyncHandler(async (req, res) => {
     purchaseOrder.taxTotal = toDecimal128(totals.taxTotal);
     purchaseOrder.discount = toDecimal128(totals.discount);
     purchaseOrder.total = toDecimal128(totals.total);
+  }
+  if (rawCustomFields !== undefined) {
+    const custom = sanitizeCustomFields(getDocConfig(req.company, 'purchaseOrder'), rawCustomFields, { forForm: true });
+    if (custom.errors.length) throw ApiError.badRequest(custom.errors[0]);
+    purchaseOrder.customFields = custom.value;
+    purchaseOrder.markModified('customFields');
   }
 
   const editable = ['vendorId', 'orderDate', 'expectedDate', 'notes'];

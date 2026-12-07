@@ -32,7 +32,8 @@ const invoiceSchema = new mongoose.Schema(
       index: true,
     },
     invoiceNumber: { type: String, required: true },
-    clientId: { type: mongoose.Schema.Types.ObjectId, ref: 'Client', required: true },
+    clientId: { type: mongoose.Schema.Types.ObjectId, ref: 'Client' },
+    vendorId: { type: mongoose.Schema.Types.ObjectId, ref: 'Vendor' },
     projectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Project' },
     quotationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Quotation' },
     issueDate: { type: Date, default: Date.now },
@@ -73,6 +74,7 @@ const invoiceSchema = new mongoose.Schema(
     channel: { type: String, enum: ['manual', 'pos'], default: 'manual' },
     notes: { type: String },
     terms: { type: String },
+    customFields: { type: Map, of: mongoose.Schema.Types.Mixed, default: {} },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     journalEntryId: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry' },
   },
@@ -81,6 +83,7 @@ const invoiceSchema = new mongoose.Schema(
 
 invoiceSchema.index({ companyId: 1, invoiceNumber: 1 }, { unique: true });
 invoiceSchema.index({ companyId: 1, clientId: 1 });
+invoiceSchema.index({ companyId: 1, vendorId: 1 });
 invoiceSchema.index({ companyId: 1, status: 1 });
 
 module.exports = mongoose.model('Invoice', invoiceSchema);

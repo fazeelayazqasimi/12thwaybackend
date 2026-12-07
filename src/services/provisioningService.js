@@ -5,6 +5,8 @@ const { ensureSystemAccounts, getDefaultAccount } = require('./accountingService
 const { withTransaction } = require('../utils/withTransaction');
 const { toDecimal128 } = require('../utils/money');
 const ApiError = require('../utils/ApiError');
+const { normalizeDocumentConfig } = require('../utils/documentCustomFields');
+const { normalizeSidebarLayout } = require('../utils/sidebarLayout');
 
 function slugify(text) {
   return String(text)
@@ -38,6 +40,9 @@ async function provisionCompany({
   legalName,
   address,
   features,
+  industryType,
+  documentConfig,
+  sidebarLayout,
 }) {
   if (!companyName?.trim()) throw ApiError.badRequest('Company name is required');
   if (!ownerName?.trim()) throw ApiError.badRequest('Owner name is required');
@@ -58,6 +63,7 @@ async function provisionCompany({
 
   return withTransaction(async (session) => {
     const opts = session ? { session, ordered: true } : { ordered: true };
+    const normalizedIndustry = industryType || 'Other';
     const [company] = await Company.create(
       [
         {
@@ -69,11 +75,16 @@ async function provisionCompany({
           website,
           address,
           currency: String(currency || 'PKR').toUpperCase(),
+          industryType: normalizedIndustry,
           status: 'active',
           isActive: true,
           validUntil: validUntilDate,
           activatedAt: new Date(),
           features: normalizeFeatures(features),
+          settings: {
+            documentConfig: normalizeDocumentConfig(documentConfig, normalizedIndustry),
+            sidebarLayout: normalizeSidebarLayout(sidebarLayout),
+          },
         },
       ],
       opts

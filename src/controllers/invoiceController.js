@@ -8,18 +8,22 @@ const { computeDocumentTotals, postInvoice } = require('../services/postingServi
 const accounting = require('../services/accountingService');
 const { toDecimal128, toDecimal } = require('../utils/money');
 const { logActivity } = require('../services/auditService');
+const { sanitizeCustomFields, getDocConfig } = require('../utils/documentCustomFields');
 
 const base = buildCrud(Invoice, {
   searchFields: ['invoiceNumber', 'notes'],
-  filterFields: ['status', 'clientId', 'projectId'],
-  populate: ['clientId', 'projectId', 'items.headId', 'items.subHeadId'],
+  filterFields: ['status', 'clientId', 'vendorId', 'projectId'],
+  populate: ['clientId', 'vendorId', 'projectId', 'items.headId', 'items.subHeadId'],
   module: 'invoices',
 });
 
 const create = asyncHandler(async (req, res) => {
-  const { items = [], discount = 0, ...rest } = req.body;
+  const { items = [], discount = 0, customFields: rawCustomFields, ...rest } = req.body;
+  if (!rest.clientId && !rest.vendorId) throw ApiError.badRequest('Select a client or vendor');
   const totals = computeDocumentTotals(items, discount);
   const invoiceNumber = rest.invoiceNumber || (await nextNumber(req.companyId, 'invoice', 'INV'));
+  const custom = sanitizeCustomFields(getDocConfig(req.company, 'invoice'), rawCustomFields, { forForm: true });
+  if (custom.errors.length) throw ApiError.badRequest(custom.errors[0]);
 
   const invoice = await Invoice.create({
     ...rest,
@@ -32,6 +36,7 @@ const create = asyncHandler(async (req, res) => {
     total: toDecimal128(totals.total),
     amountPaid: toDecimal128(0),
     balance: toDecimal128(totals.total),
+    customFields: custom.value,
     status: rest.status && ['draft', 'sent'].includes(rest.status) ? rest.status : 'draft',
     createdBy: req.user._id,
   });
@@ -54,7 +59,7 @@ const update = asyncHandler(async (req, res) => {
     throw ApiError.badRequest('Invoice has been posted to the ledger and can no longer be edited');
   }
 
-  const { items, discount, companyId, ...rest } = req.body;
+  const { items, discount, companyId, customFields: rawCustomFields, ...rest } = req.body;
   if (items) {
     const totals = computeDocumentTotals(items, discount ?? invoice.discount);
     invoice.items = totals.lines;
@@ -64,8 +69,17 @@ const update = asyncHandler(async (req, res) => {
     invoice.total = toDecimal128(totals.total);
     invoice.balance = toDecimal128(totals.total.minus(toDecimal(invoice.amountPaid)));
   }
-  const editable = ['clientId', 'projectId', 'issueDate', 'dueDate', 'notes', 'terms', 'status'];
+  if (rawCustomFields !== undefined) {
+    const custom = sanitizeCustomFields(getDocConfig(req.company, 'invoice'), rawCustomFields, { forForm: true });
+    if (custom.errors.length) throw ApiError.badRequest(custom.errors[0]);
+    invoice.customFields = custom.value;
+    invoice.markModified('customFields');
+  }
+  const editable = ['clientId', 'vendorId', 'projectId', 'issueDate', 'dueDate', 'notes', 'terms', 'status'];
   for (const f of editable) if (rest[f] !== undefined) invoice[f] = rest[f];
+  if ((rest.clientId !== undefined || rest.vendorId !== undefined) && !invoice.clientId && !invoice.vendorId) {
+    throw ApiError.badRequest('Select a client or vendor');
+  }
   await invoice.save();
   return ApiResponse.ok(res, invoice);
 });

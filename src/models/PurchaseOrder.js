@@ -61,6 +61,7 @@ const purchaseOrderSchema = new mongoose.Schema(
     },
     currency: { type: String, default: 'PKR' },
     notes: { type: String },
+    customFields: { type: Map, of: mongoose.Schema.Types.Mixed, default: {} },
     journalEntryId: { type: mongoose.Schema.Types.ObjectId, ref: 'JournalEntry' },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },

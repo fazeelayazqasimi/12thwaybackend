@@ -12,13 +12,19 @@ const journalValidator = [
 ];
 
 const invoiceValidator = [
-  body('clientId').isMongoId().withMessage('A valid client is required'),
+  body('clientId').optional({ nullable: true, checkFalsy: true }).isMongoId().withMessage('A valid client is required'),
+  body('vendorId').optional({ nullable: true, checkFalsy: true }).isMongoId().withMessage('A valid vendor is required'),
+  body().custom((_, { req }) => {
+    if (!req.body.clientId && !req.body.vendorId) throw new Error('Client or vendor is required');
+    return true;
+  }),
   body('items').optional().isArray(),
   body('items.*.description').optional().trim().notEmpty().withMessage('Item description is required'),
   body('items.*.quantity').optional().isNumeric(),
   body('items.*.rate').optional().isNumeric(),
   body('items.*.taxRate').optional().isNumeric(),
   body('discount').optional().isNumeric(),
+  body('customFields').optional().isObject(),
 ];
 
 const quotationValidator = [
