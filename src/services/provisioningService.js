@@ -1,7 +1,7 @@
 const { Company, Role, User, Setting, Account, CompanyReserve } = require('../models');
 const { defaultRoles } = require('../config/defaultRoles');
 const { normalizeFeatures } = require('../config/features');
-const { ensureSystemAccounts, getDefaultAccount } = require('./accountingService');
+const { ensureSystemHeads, getSystemHead } = require('./accountingService');
 const { withTransaction } = require('../utils/withTransaction');
 const { toDecimal128 } = require('../utils/money');
 const ApiError = require('../utils/ApiError');
@@ -115,13 +115,13 @@ async function provisionCompany({
     company.ownerId = user._id;
     await company.save(session ? { session } : {});
 
-    await ensureSystemAccounts(company._id, session);
-    const cash = await getDefaultAccount(company._id, '1000', session);
-    const bank = await getDefaultAccount(company._id, '1010', session);
+    await ensureSystemHeads(company._id, session);
+    const cash = await getSystemHead(company._id, 'cash', session);
+    const bank = await getSystemHead(company._id, 'bank', session);
     await Account.create(
       [
-        { companyId: company._id, name: 'Cash on Hand', type: 'cash', chartOfAccountId: cash._id, isDefault: true, openingBalance: toDecimal128(0), currentBalance: toDecimal128(0) },
-        { companyId: company._id, name: 'Main Bank Account', type: 'bank', chartOfAccountId: bank._id, openingBalance: toDecimal128(0), currentBalance: toDecimal128(0) },
+        { companyId: company._id, name: 'Cash on Hand', type: 'cash', headId: cash._id, isDefault: true, openingBalance: toDecimal128(0), currentBalance: toDecimal128(0) },
+        { companyId: company._id, name: 'Main Bank Account', type: 'bank', headId: bank._id, openingBalance: toDecimal128(0), currentBalance: toDecimal128(0) },
       ],
       opts
     );

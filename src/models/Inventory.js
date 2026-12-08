@@ -11,9 +11,7 @@ const inventorySchema = new mongoose.Schema(
     },
     name: { type: String, required: true, trim: true },
     sku: { type: String, required: true, trim: true },
-    category: { type: String, trim: true },
-    headId: { type: mongoose.Schema.Types.ObjectId, ref: 'AccountHead' },
-    subHeadId: { type: mongoose.Schema.Types.ObjectId, ref: 'AccountHead' },
+    typeId: { type: mongoose.Schema.Types.ObjectId, ref: 'ItemType' },
     quantity: { type: Number, default: 0, min: 0 },
     unit: { type: String, default: 'unit' },
     unitCost: {

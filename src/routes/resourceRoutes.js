@@ -4,6 +4,7 @@ const {
   investorController,
   assetController,
   inventoryController,
+  itemTypeController,
   documentController,
   employeeController,
   attendanceController,
@@ -29,6 +30,7 @@ mount('/partners', partnerController, 'partners');
 mount('/investors', investorController, 'investors');
 mount('/assets', assetController, 'assets');
 mount('/inventory', inventoryController, 'inventory');
+mount('/item-types', itemTypeController, 'inventory');
 mount('/documents', documentController, 'documents');
 router.get('/employees/summary', authorize('employees:read'), employeeController.summary);
 mount('/employees', employeeController, 'employees');

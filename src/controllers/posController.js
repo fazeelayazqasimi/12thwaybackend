@@ -1,7 +1,7 @@
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 const { ApiResponse } = require('../utils/ApiResponse');
-const { Invoice, Payment, Client, Inventory } = require('../models');
+const { Invoice, Payment, Client, Inventory, ItemType } = require('../models');
 const { nextNumber } = require('../services/sequenceService');
 const { computeDocumentTotals, postInvoice, postPayment } = require('../services/postingService');
 const { toDecimal128, toDecimal } = require('../utils/money');
@@ -10,11 +10,23 @@ const { logActivity } = require('../services/auditService');
 const PAYMENT_METHODS = ['cash', 'bank_transfer', 'card', 'cheque', 'online', 'other'];
 
 const products = asyncHandler(async (req, res) => {
-  const { q, category, headId, subHeadId } = req.query;
+  const { q, typeId } = req.query;
   const filter = { companyId: req.companyId, status: 'active' };
-  if (category) filter.category = category;
-  if (headId) filter.headId = headId;
-  if (subHeadId) filter.subHeadId = subHeadId;
+  if (typeId) {
+    const types = await ItemType.find({ companyId: req.companyId }).select('_id parentId').lean();
+    const subset = new Set([String(typeId)]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      types.forEach((type) => {
+        if (type.parentId && subset.has(String(type.parentId)) && !subset.has(String(type._id))) {
+          subset.add(String(type._id));
+          grew = true;
+        }
+      });
+    }
+    filter.typeId = { $in: Array.from(subset) };
+  }
   if (q) {
     const regex = new RegExp(String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     filter.$or = [{ name: regex }, { sku: regex }];
@@ -25,17 +37,14 @@ const products = asyncHandler(async (req, res) => {
     id: doc._id,
     name: doc.name,
     sku: doc.sku,
-    category: doc.category,
-    headId: doc.headId,
-    subHeadId: doc.subHeadId,
+    typeId: doc.typeId,
     quantity: doc.quantity,
     unit: doc.unit,
     unitPrice: Number(doc.unitPrice || 0),
     unitCost: Number(doc.unitCost || 0),
   }));
 
-  const categories = await Inventory.distinct('category', { companyId: req.companyId, status: 'active' });
-  return ApiResponse.ok(res, { items, categories: categories.filter(Boolean).sort() });
+  return ApiResponse.ok(res, { items });
 });
 
 const summary = asyncHandler(async (req, res) => {
@@ -96,8 +105,7 @@ const checkout = asyncHandler(async (req, res) => {
     }
     invoiceItems.push({
       description: product.name,
-      headId: product.headId,
-      subHeadId: product.subHeadId,
+      typeId: product.typeId,
       quantity: qty,
       rate: Number(product.unitPrice || 0),
       taxRate: 0,

@@ -5,8 +5,8 @@ const { toDecimal128 } = require('../utils/money');
 const purchaseLineSchema = new mongoose.Schema(
   {
     inventoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Inventory' },
+    typeId: { type: mongoose.Schema.Types.ObjectId, ref: 'ItemType' },
     headId: { type: mongoose.Schema.Types.ObjectId, ref: 'AccountHead' },
-    subHeadId: { type: mongoose.Schema.Types.ObjectId, ref: 'AccountHead' },
     description: { type: String, required: true },
     quantity: { type: Number, default: 1, min: 0 },
     unitCost: {
@@ -33,7 +33,8 @@ const purchaseOrderSchema = new mongoose.Schema(
       index: true,
     },
     purchaseNumber: { type: String, required: true },
-    vendorId: { type: mongoose.Schema.Types.ObjectId, ref: 'Vendor', required: true },
+    vendorId: { type: mongoose.Schema.Types.ObjectId, ref: 'Vendor' },
+    headId: { type: mongoose.Schema.Types.ObjectId, ref: 'AccountHead' },
     status: { type: String, enum: PURCHASE_STATUS, default: 'draft' },
     orderDate: { type: Date, default: Date.now },
     expectedDate: { type: Date },

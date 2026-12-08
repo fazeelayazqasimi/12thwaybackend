@@ -1,5 +1,5 @@
-const { JournalEntry, ChartOfAccount } = require('../models');
-const defaultCOA = require('../config/chartOfAccounts');
+const { JournalEntry, AccountHead } = require('../models');
+const defaultHeads = require('../config/accountHeads');
 const ApiError = require('../utils/ApiError');
 const {
   Decimal,
@@ -12,36 +12,148 @@ const {
 } = require('../utils/money');
 const { nextNumber } = require('./sequenceService');
 
-const CASH_CODES = ['1000', '1010'];
+const CASH_KEYS = ['cash', 'bank'];
 
-async function ensureSystemAccounts(companyId, session = null) {
-  const ops = defaultCOA.map((acc) => ({
-    updateOne: {
-      filter: { companyId, code: acc.code },
-      update: { $setOnInsert: { companyId, ...acc } },
-      upsert: true,
-    },
-  }));
-  await ChartOfAccount.bulkWrite(ops, { session, ordered: false });
-  return ChartOfAccount.find({ companyId }).session(session);
+const CODE_TO_KEY = {
+  1000: 'cash',
+  1010: 'bank',
+  1100: 'accountsReceivable',
+  1200: 'inventory',
+  1500: 'fixedAssets',
+  1510: 'accumulatedDepreciation',
+  2000: 'accountsPayable',
+  2100: 'taxPayable',
+  2200: 'accruedPayroll',
+  3000: 'ownersCapital',
+  3100: 'capital',
+  3200: 'retainedEarnings',
+  3300: 'companyReserve',
+  3400: 'partnerDistributions',
+  4000: 'salesRevenue',
+  4100: 'serviceRevenue',
+  4900: 'otherIncome',
+  5000: 'cogs',
+  5100: 'salaries',
+  5200: 'rent',
+  5300: 'utilities',
+  5400: 'marketing',
+  5500: 'officeSupplies',
+  5600: 'depreciation',
+  5700: 'professionalFees',
+  5800: 'bankCharges',
+  5900: 'generalExpense',
+};
+
+function nameKey(name) {
+  return String(name || '').trim().toLowerCase();
+}
+
+function rootNumber(code) {
+  const parsed = parseInt(String(code || '').split('.')[0], 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Makes sure every company has the system account heads required for
+ * double-entry posting. Existing heads with the same name are adopted instead
+ * of duplicated. Safe to run on every boot.
+ */
+async function ensureSystemHeads(companyId, session = null) {
+  if (!companyId) throw ApiError.badRequest('companyId is required');
+
+  const query = AccountHead.find({ companyId });
+  if (session) query.session(session);
+  const existing = await query;
+
+  const byKey = new Map();
+  const byName = new Map();
+  let maxRoot = 0;
+  for (const head of existing) {
+    if (head.systemKey) byKey.set(head.systemKey, head);
+    const key = nameKey(head.name);
+    if (!byName.has(key)) byName.set(key, head);
+    if (!head.parentId) maxRoot = Math.max(maxRoot, rootNumber(head.code));
+  }
+
+  for (const def of defaultHeads) {
+    let head = byKey.get(def.systemKey);
+    if (!head) {
+      const candidate = byName.get(nameKey(def.name));
+      if (candidate && !candidate.systemKey) head = candidate;
+    }
+
+    if (head) {
+      head.name = head.name || def.name;
+      head.type = def.type;
+      head.subtype = def.subtype;
+      head.normalBalance = def.normalBalance;
+      head.isSystem = true;
+      head.systemKey = def.systemKey;
+      if (!head.code) {
+        maxRoot += 1;
+        head.code = String(maxRoot);
+      }
+      await head.save(session ? { session } : {});
+      byKey.set(def.systemKey, head);
+      byName.set(nameKey(head.name), head);
+    } else {
+      maxRoot += 1;
+      const created = new AccountHead({
+        companyId,
+        name: def.name,
+        code: String(maxRoot),
+        type: def.type,
+        subtype: def.subtype,
+        normalBalance: def.normalBalance,
+        isSystem: true,
+        systemKey: def.systemKey,
+        isActive: true,
+      });
+      await created.save(session ? { session } : {});
+      byKey.set(def.systemKey, created);
+      byName.set(nameKey(created.name), created);
+    }
+  }
+
+  const resultQuery = AccountHead.find({ companyId });
+  if (session) resultQuery.session(session);
+  return resultQuery;
+}
+
+async function getSystemHead(companyId, key, session = null) {
+  const find = async () => {
+    const q = AccountHead.findOne({ companyId, systemKey: key });
+    if (session) q.session(session);
+    return q;
+  };
+
+  let head = await find();
+  if (!head) {
+    await ensureSystemHeads(companyId, session);
+    head = await find();
+  }
+  if (!head) throw ApiError.badRequest(`Required account head (${key}) is missing`);
+  return head;
 }
 
 async function getAccountsMap(companyId) {
-  const accounts = await ChartOfAccount.find({ companyId }).lean();
+  const heads = await AccountHead.find({ companyId }).lean();
   const map = new Map();
-  for (const acc of accounts) map.set(acc._id.toString(), acc);
+  for (const head of heads) map.set(head._id.toString(), head);
   return map;
 }
 
+/**
+ * Backwards-compatible resolver for old chart-of-account codes.
+ * Prefer `getSystemHead` in new code.
+ */
 async function getDefaultAccount(companyId, code, session = null) {
-  const q = ChartOfAccount.findOne({ companyId, code });
-  if (session) q.session(session);
-  const account = await q;
-  if (!account) {
-    throw ApiError.badRequest(`Required chart of account (${code}) is missing`);
-  }
-  return account;
+  const key = CODE_TO_KEY[String(code)] || (defaultHeads.some((h) => h.systemKey === code) ? code : null);
+  if (!key) throw ApiError.badRequest(`Unknown account code (${code})`);
+  return getSystemHead(companyId, key, session);
 }
+
+const ensureSystemAccounts = ensureSystemHeads;
 
 function normalizeLines(lines) {
   if (!Array.isArray(lines) || lines.length < 2) {
@@ -71,7 +183,7 @@ function normalizeLines(lines) {
 
 /**
  * Creates and optionally posts a balanced double-entry journal entry.
- * Every posted entry is guaranteed to have equal total debits and credits.
+ * Journal lines reference AccountHead records directly.
  */
 async function createJournalEntry(
   {
@@ -196,6 +308,7 @@ async function loadPostedLines(companyId, { startDate, endDate, asOf } = {}) {
   const rows = [];
   for (const entry of entries) {
     for (const line of entry.lines) {
+      if (!line.accountId) continue;
       rows.push({
         entryId: entry._id,
         entryNumber: entry.entryNumber,
@@ -278,8 +391,8 @@ async function getTrialBalance(companyId, { startDate, endDate } = {}) {
 }
 
 async function getGeneralLedger(companyId, accountId, { startDate, endDate } = {}) {
-  const account = await ChartOfAccount.findOne({ _id: accountId, companyId });
-  if (!account) throw ApiError.notFound('Account not found');
+  const account = await AccountHead.findOne({ _id: accountId, companyId });
+  if (!account) throw ApiError.notFound('Account head not found');
 
   let openingQuery = { companyId, status: 'posted', 'lines.accountId': account._id };
   if (startDate) openingQuery.date = { $lt: new Date(startDate) };
@@ -288,7 +401,7 @@ async function getGeneralLedger(companyId, accountId, { startDate, endDate } = {
   let opening = new Decimal(0);
   for (const entry of openingEntries) {
     for (const line of entry.lines) {
-      if (line.accountId.toString() !== account._id.toString()) continue;
+      if (!line.accountId || line.accountId.toString() !== account._id.toString()) continue;
       const debit = toDecimal(fromDecimal128(line.debit));
       const credit = toDecimal(fromDecimal128(line.credit));
       opening = account.type === 'asset' || account.type === 'expense'
@@ -309,7 +422,7 @@ async function getGeneralLedger(companyId, accountId, { startDate, endDate } = {
   const rows = [];
   for (const entry of entries) {
     for (const line of entry.lines) {
-      if (line.accountId.toString() !== account._id.toString()) continue;
+      if (!line.accountId || line.accountId.toString() !== account._id.toString()) continue;
       const debit = toDecimal(fromDecimal128(line.debit));
       const credit = toDecimal(fromDecimal128(line.credit));
       running = account.type === 'asset' || account.type === 'expense'
@@ -398,7 +511,9 @@ async function getBalanceSheet(companyId, { asOf } = {}) {
 async function getCashFlow(companyId, { startDate, endDate } = {}) {
   const accounts = await getAccountsMap(companyId);
   const cashAccountIds = new Set(
-    [...accounts.values()].filter((a) => CASH_CODES.includes(a.code)).map((a) => a._id.toString())
+    [...accounts.values()]
+      .filter((a) => CASH_KEYS.includes(a.systemKey))
+      .map((a) => a._id.toString())
   );
 
   const all = await JournalEntry.find({ companyId, status: 'posted' }).lean();
@@ -416,7 +531,7 @@ async function getCashFlow(companyId, { startDate, endDate } = {}) {
   const classify = (source) => {
     if (['asset', 'inventory'].includes(source)) return 'investing';
     if (['investment', 'capital', 'distribution', 'reserve'].includes(source)) return 'financing';
-    if (['invoice', 'payment', 'expense', 'payroll', 'manual', 'opening', 'quotation'].includes(source)) {
+    if (['invoice', 'payment', 'expense', 'payroll', 'manual', 'opening', 'quotation', 'purchase'].includes(source)) {
       return 'operating';
     }
     return 'other';
@@ -426,7 +541,7 @@ async function getCashFlow(companyId, { startDate, endDate } = {}) {
     const entryDate = new Date(entry.date);
     let delta = new Decimal(0);
     for (const line of entry.lines) {
-      if (!cashAccountIds.has(line.accountId.toString())) continue;
+      if (!line.accountId || !cashAccountIds.has(line.accountId.toString())) continue;
       delta = delta
         .plus(toDecimal(fromDecimal128(line.debit)))
         .minus(toDecimal(fromDecimal128(line.credit)));
@@ -461,21 +576,23 @@ async function getCashFlow(companyId, { startDate, endDate } = {}) {
 }
 
 async function getAccountsReceivable(companyId) {
-  const ar = await getDefaultAccount(companyId, '1100');
+  const ar = await getSystemHead(companyId, 'accountsReceivable');
   const balances = await getAccountBalances(companyId);
   const row = balances.find((b) => b.accountId === ar._id.toString());
   return row ? row.balance : new Decimal(0);
 }
 
 async function getAccountsPayable(companyId) {
-  const ap = await getDefaultAccount(companyId, '2000');
+  const ap = await getSystemHead(companyId, 'accountsPayable');
   const balances = await getAccountBalances(companyId);
   const row = balances.find((b) => b.accountId === ap._id.toString());
   return row ? row.balance : new Decimal(0);
 }
 
 module.exports = {
+  ensureSystemHeads,
   ensureSystemAccounts,
+  getSystemHead,
   getAccountsMap,
   getDefaultAccount,
   createJournalEntry,
@@ -489,4 +606,5 @@ module.exports = {
   getCashFlow,
   getAccountsReceivable,
   getAccountsPayable,
+  CODE_TO_KEY,
 };

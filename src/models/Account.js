@@ -17,6 +17,7 @@ const accountSchema = new mongoose.Schema(
       default: 'bank',
     },
     chartOfAccountId: { type: mongoose.Schema.Types.ObjectId, ref: 'ChartOfAccount' },
+    headId: { type: mongoose.Schema.Types.ObjectId, ref: 'AccountHead' },
     bankName: { type: String, trim: true },
     openingBalance: {
       type: mongoose.Schema.Types.Decimal128,

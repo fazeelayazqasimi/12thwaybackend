@@ -5,6 +5,7 @@ const { PurchaseOrder, Vendor, Inventory } = require('../models');
 const { buildCrud } = require('./crudFactory');
 const { nextNumber } = require('../services/sequenceService');
 const { computeDocumentTotals, postPurchaseOrder } = require('../services/postingService');
+const accounting = require('../services/accountingService');
 const { toDecimal128, toDecimal } = require('../utils/money');
 const { logActivity } = require('../services/auditService');
 const { sanitizeCustomFields, getDocConfig } = require('../utils/documentCustomFields');
@@ -12,7 +13,7 @@ const { sanitizeCustomFields, getDocConfig } = require('../utils/documentCustomF
 const base = buildCrud(PurchaseOrder, {
   searchFields: ['purchaseNumber', 'notes'],
   filterFields: ['status', 'vendorId'],
-  populate: ['vendorId', 'items.headId', 'items.subHeadId'],
+  populate: ['vendorId', 'headId', 'items.inventoryId', 'items.typeId'],
   module: 'purchases',
   resourceName: 'PurchaseOrder',
 });
@@ -20,8 +21,8 @@ const base = buildCrud(PurchaseOrder, {
 function normalizeItems(items = []) {
   return items.map((item) => ({
     inventoryId: item.inventoryId || undefined,
+    typeId: item.typeId || undefined,
     headId: item.headId || undefined,
-    subHeadId: item.subHeadId || undefined,
     description: item.description,
     quantity: Number(item.quantity || 0),
     unitCost: Number(item.unitCost ?? item.rate ?? 0),
@@ -41,8 +42,8 @@ function applyTotals(items, discount) {
   );
   const lines = totals.lines.map((line, idx) => ({
     inventoryId: items[idx].inventoryId,
+    typeId: items[idx].typeId,
     headId: items[idx].headId,
-    subHeadId: items[idx].subHeadId,
     description: line.description,
     quantity: line.quantity,
     unitCost: line.rate,
@@ -55,7 +56,6 @@ function applyTotals(items, discount) {
 const create = asyncHandler(async (req, res) => {
   const { items = [], discount = 0, customFields: rawCustomFields, ...rest } = req.body;
   if (!items.length) throw ApiError.badRequest('At least one line item is required');
-  if (!rest.vendorId) throw ApiError.badRequest('A vendor is required');
 
   const normalized = normalizeItems(items);
   const { totals, lines } = applyTotals(normalized, discount);
@@ -77,6 +77,8 @@ const create = asyncHandler(async (req, res) => {
     createdBy: req.user._id,
   });
 
+  await postPurchaseOrder(purchaseOrder, req.user._id);
+
   await logActivity(req, {
     action: 'create',
     module: 'purchases',
@@ -92,6 +94,11 @@ const update = asyncHandler(async (req, res) => {
   if (!purchaseOrder) throw ApiError.notFound('Purchase order not found');
   if (!['draft', 'ordered'].includes(purchaseOrder.status)) {
     throw ApiError.badRequest('Only draft or ordered purchase orders can be edited');
+  }
+
+  if (purchaseOrder.journalEntryId) {
+    await accounting.voidJournalEntry(purchaseOrder.journalEntryId, req.companyId, req.user._id);
+    purchaseOrder.journalEntryId = undefined;
   }
 
   const { items, discount, companyId, customFields: rawCustomFields, ...rest } = req.body;
@@ -111,11 +118,12 @@ const update = asyncHandler(async (req, res) => {
     purchaseOrder.markModified('customFields');
   }
 
-  const editable = ['vendorId', 'orderDate', 'expectedDate', 'notes'];
+  const editable = ['vendorId', 'headId', 'orderDate', 'expectedDate', 'notes'];
   for (const field of editable) if (rest[field] !== undefined) purchaseOrder[field] = rest[field];
   if (rest.status && ['draft', 'ordered'].includes(rest.status)) purchaseOrder.status = rest.status;
 
   await purchaseOrder.save();
+  if (toDecimal(purchaseOrder.total).gt(0)) await postPurchaseOrder(purchaseOrder, req.user._id);
   return ApiResponse.ok(res, purchaseOrder);
 });
 
@@ -142,7 +150,7 @@ const receive = asyncHandler(async (req, res) => {
   }
 
   try {
-    await postPurchaseOrder(purchaseOrder, req.user._id);
+    if (!purchaseOrder.journalEntryId) await postPurchaseOrder(purchaseOrder, req.user._id);
   } catch (err) {
     for (const item of stockLines) {
       await Inventory.updateOne(
@@ -159,6 +167,10 @@ const receive = asyncHandler(async (req, res) => {
     throw err;
   }
 
+  purchaseOrder.status = 'received';
+  if (!purchaseOrder.receivedDate) purchaseOrder.receivedDate = new Date();
+  await purchaseOrder.save();
+
   await logActivity(req, {
     action: 'receive',
     module: 'purchases',
@@ -173,6 +185,9 @@ const cancel = asyncHandler(async (req, res) => {
   const purchaseOrder = await PurchaseOrder.findOne({ _id: req.params.id, companyId: req.companyId });
   if (!purchaseOrder) throw ApiError.notFound('Purchase order not found');
   if (purchaseOrder.status === 'received') throw ApiError.badRequest('Cannot cancel a received purchase order');
+  if (purchaseOrder.journalEntryId) {
+    await accounting.voidJournalEntry(purchaseOrder.journalEntryId, req.companyId, req.user._id);
+  }
   purchaseOrder.status = 'cancelled';
   await purchaseOrder.save();
   return ApiResponse.ok(res, purchaseOrder);
@@ -181,7 +196,9 @@ const cancel = asyncHandler(async (req, res) => {
 const remove = asyncHandler(async (req, res) => {
   const purchaseOrder = await PurchaseOrder.findOne({ _id: req.params.id, companyId: req.companyId });
   if (!purchaseOrder) throw ApiError.notFound('Purchase order not found');
-  if (purchaseOrder.journalEntryId) throw ApiError.badRequest('Cannot delete a received purchase order');
+  if (purchaseOrder.journalEntryId) {
+    await accounting.voidJournalEntry(purchaseOrder.journalEntryId, req.companyId, req.user._id);
+  }
   await purchaseOrder.deleteOne();
   return ApiResponse.ok(res, { id: purchaseOrder._id }, null, 'Deleted');
 });

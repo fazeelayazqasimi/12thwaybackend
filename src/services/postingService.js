@@ -1,4 +1,4 @@
-const { Account } = require('../models');
+const { Account, AccountHead, ChartOfAccount } = require('../models');
 const ApiError = require('../utils/ApiError');
 const {
   Decimal,
@@ -29,8 +29,9 @@ function computeDocumentTotals(items = [], discount = 0) {
     taxTotal = taxTotal.plus(tax);
     return {
       description: item.description,
+      inventoryId: item.inventoryId || undefined,
+      typeId: item.typeId || undefined,
       headId: item.headId || undefined,
-      subHeadId: item.subHeadId || undefined,
       quantity: Number(item.quantity || 0),
       rate: toDecimal128(rate),
       taxRate: Number(item.taxRate || 0),
@@ -48,14 +49,27 @@ function computeDocumentTotals(items = [], discount = 0) {
   };
 }
 
+async function getHeadOrFallback(companyId, headId, fallbackKey) {
+  if (headId) {
+    const head = await AccountHead.findOne({ _id: headId, companyId });
+    if (head) return head;
+  }
+  return accounting.getSystemHead(companyId, fallbackKey);
+}
+
 async function resolveCashAccount(companyId, method = 'cash', accountId) {
   if (accountId) {
     const account = await Account.findOne({ _id: accountId, companyId });
-    if (account && account.chartOfAccountId) return account.chartOfAccountId;
+    if (account && account.headId) return account.headId;
+    if (account && account.chartOfAccountId) {
+      const coa = await ChartOfAccount.findOne({ _id: account.chartOfAccountId, companyId });
+      const key = coa ? accounting.CODE_TO_KEY[String(coa.code)] : null;
+      if (key) return (await accounting.getSystemHead(companyId, key))._id;
+    }
   }
-  const code = method === 'cash' ? '1000' : '1010';
-  const coa = await accounting.getDefaultAccount(companyId, code);
-  return coa._id;
+  const key = method === 'cash' ? 'cash' : 'bank';
+  const head = await accounting.getSystemHead(companyId, key);
+  return head._id;
 }
 
 async function postInvoice(invoice, userId) {
@@ -63,21 +77,38 @@ async function postInvoice(invoice, userId) {
   const total = toDecimal(invoice.total);
   if (total.lte(0)) throw ApiError.badRequest('Invoice total must be greater than zero');
 
-  const revenue = await accounting.getDefaultAccount(invoice.companyId, '4100');
-  const ar = await accounting.getDefaultAccount(invoice.companyId, '1100');
-  const taxPayable = await accounting.getDefaultAccount(invoice.companyId, '2100');
+  const isVendorBill = Boolean(invoice.vendorId) && !invoice.clientId;
+  const documentHead = await getHeadOrFallback(
+    invoice.companyId,
+    invoice.headId,
+    isVendorBill ? 'generalExpense' : 'salesRevenue'
+  );
+  const partyHead = await accounting.getSystemHead(
+    invoice.companyId,
+    isVendorBill ? 'accountsPayable' : 'accountsReceivable'
+  );
+  const taxPayable = await accounting.getSystemHead(invoice.companyId, 'taxPayable');
 
   const netRevenue = toDecimal(invoice.subtotal).minus(toDecimal(invoice.discount));
   const tax = toDecimal(invoice.taxTotal);
 
-  const lines = [
-    { accountId: ar._id, description: `Invoice ${invoice.invoiceNumber}`, debit: total, credit: 0 },
-  ];
-  if (netRevenue.gt(0)) {
-    lines.push({ accountId: revenue._id, description: invoice.invoiceNumber, debit: 0, credit: netRevenue });
-  }
-  if (tax.gt(0)) {
-    lines.push({ accountId: taxPayable._id, description: 'Sales tax', debit: 0, credit: tax });
+  const lines = [];
+  if (isVendorBill) {
+    if (netRevenue.gt(0)) {
+      lines.push({ accountId: documentHead._id, description: invoice.invoiceNumber, debit: netRevenue, credit: 0 });
+    }
+    if (tax.gt(0)) {
+      lines.push({ accountId: taxPayable._id, description: 'Input tax', debit: tax, credit: 0 });
+    }
+    lines.push({ accountId: partyHead._id, description: `Payable ${invoice.invoiceNumber}`, debit: 0, credit: total });
+  } else {
+    lines.push({ accountId: partyHead._id, description: `Invoice ${invoice.invoiceNumber}`, debit: total, credit: 0 });
+    if (netRevenue.gt(0)) {
+      lines.push({ accountId: documentHead._id, description: invoice.invoiceNumber, debit: 0, credit: netRevenue });
+    }
+    if (tax.gt(0)) {
+      lines.push({ accountId: taxPayable._id, description: 'Sales tax', debit: 0, credit: tax });
+    }
   }
 
   const entry = await accounting.createJournalEntry({
@@ -95,7 +126,6 @@ async function postInvoice(invoice, userId) {
 
   invoice.journalEntryId = entry._id;
   invoice.balance = toDecimal128(total.minus(toDecimal(invoice.amountPaid)));
-  invoice.status = 'sent';
   await invoice.save();
   return invoice;
 }
@@ -105,15 +135,12 @@ async function postExpense(expense, userId, { payNow = false } = {}) {
   const total = toDecimal(expense.total || expense.amount);
   if (total.lte(0)) throw ApiError.badRequest('Expense total must be greater than zero');
 
-  const expenseAccount = expense.expenseAccountId
-    ? await accounting.getDefaultAccount(expense.companyId, '5900')
-    : await accounting.getDefaultAccount(expense.companyId, '5900');
-  const debitAccountId = expense.expenseAccountId || expenseAccount._id;
+  const debitAccount = await getHeadOrFallback(expense.companyId, expense.headId, 'generalExpense');
 
   const payable = expense.isPayable && !payNow;
   const creditAccount = payable
-    ? (await accounting.getDefaultAccount(expense.companyId, '2000'))._id
-    : await resolveCashAccount(expense.companyId, expense.paymentMethod);
+    ? (await accounting.getSystemHead(expense.companyId, 'accountsPayable'))._id
+    : await resolveCashAccount(expense.companyId, expense.paymentMethod, expense.paymentAccountId);
 
   const entry = await accounting.createJournalEntry({
     companyId: expense.companyId,
@@ -123,7 +150,7 @@ async function postExpense(expense, userId, { payNow = false } = {}) {
     source: 'expense',
     sourceId: expense._id,
     lines: [
-      { accountId: debitAccountId, description: expense.description, debit: total, credit: 0 },
+      { accountId: debitAccount._id, description: expense.description, debit: total, credit: 0 },
       { accountId: creditAccount, description: expense.description, debit: 0, credit: total },
     ],
     status: 'posted',
@@ -147,13 +174,13 @@ async function postPayment(payment, userId) {
   let lines;
 
   if (payment.direction === 'incoming') {
-    const ar = await accounting.getDefaultAccount(payment.companyId, '1100');
+    const ar = await accounting.getSystemHead(payment.companyId, 'accountsReceivable');
     lines = [
       { accountId: cashAccount, description: payment.paymentNumber, debit: amount, credit: 0 },
       { accountId: ar._id, description: 'Invoice payment', debit: 0, credit: amount },
     ];
   } else {
-    const ap = await accounting.getDefaultAccount(payment.companyId, '2000');
+    const ap = await accounting.getSystemHead(payment.companyId, 'accountsPayable');
     lines = [
       { accountId: ap._id, description: 'Payment to vendor', debit: amount, credit: 0 },
       { accountId: cashAccount, description: payment.paymentNumber, debit: 0, credit: amount },
@@ -183,9 +210,9 @@ async function postPayroll(payroll, userId) {
   const gross = toDecimal(payroll.totalGross);
   if (gross.lte(0)) throw ApiError.badRequest('Payroll total must be greater than zero');
 
-  const salaries = await accounting.getDefaultAccount(payroll.companyId, '5100');
-  const accrued = await accounting.getDefaultAccount(payroll.companyId, '2200');
-  const tax = await accounting.getDefaultAccount(payroll.companyId, '2100');
+  const salaries = await accounting.getSystemHead(payroll.companyId, 'salaries');
+  const accrued = await accounting.getSystemHead(payroll.companyId, 'accruedPayroll');
+  const tax = await accounting.getSystemHead(payroll.companyId, 'taxPayable');
 
   const net = toDecimal(payroll.totalNet);
   const deductions = toDecimal(payroll.totalDeductions);
@@ -219,7 +246,7 @@ async function postPayroll(payroll, userId) {
 
 async function payPayroll(payroll, userId) {
   const net = toDecimal(payroll.totalNet);
-  const accrued = await accounting.getDefaultAccount(payroll.companyId, '2200');
+  const accrued = await accounting.getSystemHead(payroll.companyId, 'accruedPayroll');
   const cash = await resolveCashAccount(payroll.companyId, 'bank');
 
   const entry = await accounting.createJournalEntry({
@@ -249,7 +276,7 @@ async function postCapitalContribution(contribution, userId) {
   if (amount.lte(0)) throw ApiError.badRequest('Contribution amount must be greater than zero');
 
   const cash = await resolveCashAccount(contribution.companyId, contribution.method);
-  const capital = await accounting.getDefaultAccount(contribution.companyId, '3100');
+  const capital = await accounting.getSystemHead(contribution.companyId, 'capital');
 
   const entry = await accounting.createJournalEntry({
     companyId: contribution.companyId,
@@ -277,7 +304,7 @@ async function postInvestment(investment, userId) {
   if (amount.lte(0)) throw ApiError.badRequest('Investment amount must be greater than zero');
 
   const cash = await resolveCashAccount(investment.companyId, 'bank');
-  const capital = await accounting.getDefaultAccount(investment.companyId, '3100');
+  const capital = await accounting.getSystemHead(investment.companyId, 'capital');
 
   const entry = await accounting.createJournalEntry({
     companyId: investment.companyId,
@@ -304,9 +331,9 @@ async function postDistribution(distribution, userId) {
   const netProfit = toDecimal(distribution.totalNetProfit);
   if (netProfit.lte(0)) throw ApiError.badRequest('Net profit must be greater than zero to distribute');
 
-  const retained = await accounting.getDefaultAccount(distribution.companyId, '3200');
-  const reserve = await accounting.getDefaultAccount(distribution.companyId, '3300');
-  const partnersCapital = await accounting.getDefaultAccount(distribution.companyId, '3100');
+  const retained = await accounting.getSystemHead(distribution.companyId, 'retainedEarnings');
+  const reserve = await accounting.getSystemHead(distribution.companyId, 'companyReserve');
+  const partnersCapital = await accounting.getSystemHead(distribution.companyId, 'capital');
 
   const reserveAmount = toDecimal(distribution.reserveAmount);
   const distributable = toDecimal(distribution.distributableAmount);
@@ -350,16 +377,16 @@ async function postPurchaseOrder(purchaseOrder, userId) {
   const total = toDecimal(purchaseOrder.total);
   if (total.lte(0)) throw ApiError.badRequest('Purchase order total must be greater than zero');
 
-  const inventory = await accounting.getDefaultAccount(purchaseOrder.companyId, '1200');
-  const payable = await accounting.getDefaultAccount(purchaseOrder.companyId, '2000');
-  const taxPayable = await accounting.getDefaultAccount(purchaseOrder.companyId, '2100');
+  const debitHead = await getHeadOrFallback(purchaseOrder.companyId, purchaseOrder.headId, 'inventory');
+  const payable = await accounting.getSystemHead(purchaseOrder.companyId, 'accountsPayable');
+  const taxPayable = await accounting.getSystemHead(purchaseOrder.companyId, 'taxPayable');
 
   const net = toDecimal(purchaseOrder.subtotal).minus(toDecimal(purchaseOrder.discount));
   const tax = toDecimal(purchaseOrder.taxTotal);
 
   const lines = [];
   if (net.gt(0)) {
-    lines.push({ accountId: inventory._id, description: `Purchase ${purchaseOrder.purchaseNumber}`, debit: net, credit: 0 });
+    lines.push({ accountId: debitHead._id, description: `Purchase ${purchaseOrder.purchaseNumber}`, debit: net, credit: 0 });
   }
   if (tax.gt(0)) {
     lines.push({ accountId: taxPayable._id, description: 'Input tax', debit: tax, credit: 0 });
@@ -380,8 +407,6 @@ async function postPurchaseOrder(purchaseOrder, userId) {
   });
 
   purchaseOrder.journalEntryId = entry._id;
-  purchaseOrder.status = 'received';
-  if (!purchaseOrder.receivedDate) purchaseOrder.receivedDate = new Date();
   await purchaseOrder.save();
   return purchaseOrder;
 }

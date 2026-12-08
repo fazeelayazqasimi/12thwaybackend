@@ -1,4 +1,5 @@
 const { Setting, AccountHead } = require('../models');
+const ApiError = require('../utils/ApiError');
 
 /**
  * Atomically generates a human readable document number, e.g. INV-2026-0001.
@@ -45,6 +46,103 @@ async function nextCode(companyId, key, { prefix = '', pad = 3, session = null }
 }
 
 /**
+ * Generates a parent-wise hierarchical account head code:
+ * roots are 1, 2, 3...; children are <parent>.<index> (1.1, 1.2...);
+ * deeper levels continue the same way (1.1.1...).
+ */
+async function nextAccountHeadCode(companyId, parentId) {
+  if (!parentId) {
+    const roots = await AccountHead.find({
+      companyId,
+      $or: [{ parentId: null }, { parentId: { $exists: false } }],
+    })
+      .select('code')
+      .lean();
+    const max = roots.reduce((value, row) => {
+      const parsed = parseInt(String(row.code || '').split('.')[0], 10);
+      return Number.isFinite(parsed) ? Math.max(value, parsed) : value;
+    }, 0);
+    return String(max + 1);
+  }
+
+  const parent = await AccountHead.findOne({ _id: parentId, companyId }).select('code parentId').lean();
+  if (!parent) throw ApiError.badRequest('Parent head not found');
+
+  let parentCode = parent.code;
+  if (!parentCode) {
+    parentCode = await nextAccountHeadCode(companyId, parent.parentId || null);
+    await AccountHead.updateOne({ _id: parentId, companyId }, { $set: { code: parentCode } });
+  }
+
+  const prefix = `${parentCode}.`;
+  const siblings = await AccountHead.find({ companyId, parentId }).select('code').lean();
+  const max = siblings.reduce((value, row) => {
+    const code = String(row.code || '');
+    if (!code.startsWith(prefix)) return value;
+    const parsed = parseInt(code.slice(prefix.length).split('.')[0], 10);
+    return Number.isFinite(parsed) ? Math.max(value, parsed) : value;
+  }, 0);
+  return `${prefix}${max + 1}`;
+}
+
+const HEAD_CODE_MIGRATION_KEY = 'sequence:account-head-hier-v1';
+
+/**
+ * One-time migration: re-codes every account head into the parent-wise
+ * hierarchical scheme (1, 1.1, 1.1.1...). Runs once per company.
+ */
+async function recodeAccountHeadCodes() {
+  const companyIds = await AccountHead.distinct('companyId');
+
+  for (const companyId of companyIds) {
+    const marker = await Setting.findOne({ companyId, key: HEAD_CODE_MIGRATION_KEY });
+    if (marker) continue;
+
+    const heads = await AccountHead.find({ companyId })
+      .select('_id parentId createdAt code')
+      .sort({ createdAt: 1 })
+      .lean();
+
+    const idSet = new Set(heads.map((head) => String(head._id)));
+    const childrenMap = new Map();
+    const roots = [];
+    for (const head of heads) {
+      const pid = head.parentId ? String(head.parentId) : null;
+      if (pid && idSet.has(pid)) {
+        if (!childrenMap.has(pid)) childrenMap.set(pid, []);
+        childrenMap.get(pid).push(head);
+      } else {
+        roots.push(head);
+      }
+    }
+
+    const updates = [];
+    const visit = (node, code) => {
+      updates.push({ updateOne: { filter: { _id: node._id }, update: { $set: { code } } } });
+      const kids = childrenMap.get(String(node._id)) || [];
+      kids.forEach((kid, index) => visit(kid, `${code}.${index + 1}`));
+    };
+    roots.forEach((root, index) => visit(root, String(index + 1)));
+
+    if (updates.length) await AccountHead.bulkWrite(updates);
+
+    await Setting.findOneAndUpdate(
+      { companyId, key: HEAD_CODE_MIGRATION_KEY },
+      {
+        $setOnInsert: {
+          companyId,
+          key: HEAD_CODE_MIGRATION_KEY,
+          group: 'sequence',
+          isSystem: true,
+          'value.seq': 0,
+        },
+      },
+      { upsert: true, setDefaultsOnInsert: true }
+    );
+  }
+}
+
+/**
  * Assigns system-generated codes to any account head created before codes were
  * automatic. Safe to run on every boot: only entries without a code are touched.
  */
@@ -87,4 +185,10 @@ async function backfillAccountHeadCodes() {
   }
 }
 
-module.exports = { nextNumber, nextCode, backfillAccountHeadCodes };
+module.exports = {
+  nextNumber,
+  nextCode,
+  nextAccountHeadCode,
+  recodeAccountHeadCodes,
+  backfillAccountHeadCodes,
+};

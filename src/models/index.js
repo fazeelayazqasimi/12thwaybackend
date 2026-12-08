@@ -22,6 +22,7 @@ module.exports = {
   JournalEntry: require('./JournalEntry'),
   ChartOfAccount: require('./ChartOfAccount'),
   AccountHead: require('./AccountHead'),
+  ItemType: require('./ItemType'),
   CompanyReserve: require('./CompanyReserve'),
   PartnerDistribution: require('./PartnerDistribution'),
   Investment: require('./Investment'),

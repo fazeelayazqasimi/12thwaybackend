@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const { connectDB } = require('./config/db');
 const models = require('./models');
 const { defaultRoles } = require('./config/defaultRoles');
-const { ensureSystemAccounts } = require('./services/accountingService');
+const { ensureSystemHeads, getSystemHead } = require('./services/accountingService');
 const { nextNumber } = require('./services/sequenceService');
 const { computeDocumentTotals, postInvoice, postPayment, postExpense, postPayroll, postCapitalContribution, postInvestment } = require('./services/postingService');
 const { ensureCatalog } = require('./services/permissionService');
@@ -116,16 +116,16 @@ async function seed() {
   });
 
   await ensureCatalog();
-  await ensureSystemAccounts(company._id);
+  await ensureSystemHeads(company._id);
 
-  const coa = await models.ChartOfAccount.find({ companyId: company._id });
-  const coaByCode = Object.fromEntries(coa.map((a) => [a.code, a]));
+  const cashHead = await getSystemHead(company._id, 'cash');
+  const bankHead = await getSystemHead(company._id, 'bank');
 
   const cashAccount = await Account.create({
     companyId: company._id,
     name: 'Cash on Hand',
     type: 'cash',
-    chartOfAccountId: coaByCode['1000']._id,
+    headId: cashHead._id,
     isDefault: true,
   });
   const bankAccount = await Account.create({
@@ -134,7 +134,7 @@ async function seed() {
     accountNumber: '0192-0104-998877',
     type: 'bank',
     bankName: 'Meezan Bank',
-    chartOfAccountId: coaByCode['1010']._id,
+    headId: bankHead._id,
     openingBalance: toDecimal128(0),
   });
 

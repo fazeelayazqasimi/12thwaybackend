@@ -1,7 +1,7 @@
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 const { ApiResponse, sendPaginated } = require('../utils/ApiResponse');
-const { JournalEntry, Invoice, Expense, ChartOfAccount } = require('../models');
+const { JournalEntry, Invoice, Expense, AccountHead } = require('../models');
 const accounting = require('../services/accountingService');
 const { toDecimal, fromDecimal128 } = require('../utils/money');
 const { logActivity } = require('../services/auditService');
@@ -199,7 +199,7 @@ const payables = asyncHandler(async (req, res) => {
 });
 
 const chartReferences = asyncHandler(async (req, res) => {
-  const accounts = await ChartOfAccount.find({ companyId: req.companyId, isActive: true })
+  const accounts = await AccountHead.find({ companyId: req.companyId, isActive: true })
     .select('code name type')
     .sort({ code: 1 })
     .lean();

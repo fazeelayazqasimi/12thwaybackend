@@ -5,8 +5,9 @@ const { toDecimal128 } = require('../utils/money');
 const lineSchema = new mongoose.Schema(
   {
     description: { type: String, required: true },
+    inventoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Inventory' },
+    typeId: { type: mongoose.Schema.Types.ObjectId, ref: 'ItemType' },
     headId: { type: mongoose.Schema.Types.ObjectId, ref: 'AccountHead' },
-    subHeadId: { type: mongoose.Schema.Types.ObjectId, ref: 'AccountHead' },
     quantity: { type: Number, default: 1, min: 0 },
     rate: {
       type: mongoose.Schema.Types.Decimal128,
@@ -34,6 +35,7 @@ const quotationSchema = new mongoose.Schema(
     quotationNumber: { type: String, required: true },
     clientId: { type: mongoose.Schema.Types.ObjectId, ref: 'Client' },
     leadId: { type: mongoose.Schema.Types.ObjectId, ref: 'Lead' },
+    headId: { type: mongoose.Schema.Types.ObjectId, ref: 'AccountHead' },
     issueDate: { type: Date, default: Date.now },
     validUntil: { type: Date },
     items: { type: [lineSchema], default: [] },

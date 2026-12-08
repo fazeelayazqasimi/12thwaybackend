@@ -64,6 +64,7 @@ router.delete('/accounts/:id', authorize('accounts:delete'), idParam, validate, 
 router.get('/account-heads/roots', accountHeadController.roots);
 router.get('/account-heads', accountHeadController.list);
 router.post('/account-heads', authorize('accounting:create'), accountHeadController.create);
+router.get('/account-heads/:id/profile', authorize('accounting:read'), idParam, validate, accountHeadController.profile);
 router.get('/account-heads/:id', idParam, validate, accountHeadController.getOne);
 router.put('/account-heads/:id', authorize('accounting:update'), idParam, validate, accountHeadController.update);
 router.delete('/account-heads/:id', authorize('accounting:delete'), idParam, validate, accountHeadController.remove);

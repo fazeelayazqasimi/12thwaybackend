@@ -1,15 +1,17 @@
 const app = require('./app');
 const config = require('./config/env');
 const { connectDB } = require('./config/db');
-const { backfillAccountHeadCodes } = require('./services/sequenceService');
+const { recodeAccountHeadCodes } = require('./services/sequenceService');
+const { migrateToHeadLedger } = require('./services/ledgerMigrationService');
 
 async function start() {
   try {
     await connectDB();
-    await backfillAccountHeadCodes().catch((err) => {
+    await recodeAccountHeadCodes().catch((err) => {
       // eslint-disable-next-line no-console
-      console.error('[server] Account head code backfill skipped:', err.message);
+      console.error('[server] Account head code migration skipped:', err.message);
     });
+    await migrateToHeadLedger();
     const server = app.listen(config.port, () => {
       // eslint-disable-next-line no-console
       console.log(`[server] API listening on http://localhost:${config.port} (${config.nodeEnv})`);

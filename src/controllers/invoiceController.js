@@ -13,13 +13,12 @@ const { sanitizeCustomFields, getDocConfig } = require('../utils/documentCustomF
 const base = buildCrud(Invoice, {
   searchFields: ['invoiceNumber', 'notes'],
   filterFields: ['status', 'clientId', 'vendorId', 'projectId'],
-  populate: ['clientId', 'vendorId', 'projectId', 'items.headId', 'items.subHeadId'],
+  populate: ['clientId', 'vendorId', 'projectId', 'headId', 'items.inventoryId', 'items.typeId'],
   module: 'invoices',
 });
 
 const create = asyncHandler(async (req, res) => {
   const { items = [], discount = 0, customFields: rawCustomFields, ...rest } = req.body;
-  if (!rest.clientId && !rest.vendorId) throw ApiError.badRequest('Select a client or vendor');
   const totals = computeDocumentTotals(items, discount);
   const invoiceNumber = rest.invoiceNumber || (await nextNumber(req.companyId, 'invoice', 'INV'));
   const custom = sanitizeCustomFields(getDocConfig(req.company, 'invoice'), rawCustomFields, { forForm: true });
@@ -41,9 +40,7 @@ const create = asyncHandler(async (req, res) => {
     createdBy: req.user._id,
   });
 
-  if (invoice.status === 'sent') {
-    await postInvoice(invoice, req.user._id);
-  }
+  await postInvoice(invoice, req.user._id);
 
   await logActivity(req, { action: 'create', module: 'invoices', entityType: 'Invoice', entityId: invoice._id, description: `Created invoice ${invoice.invoiceNumber}` });
   return ApiResponse.created(res, invoice);
@@ -52,11 +49,11 @@ const create = asyncHandler(async (req, res) => {
 const update = asyncHandler(async (req, res) => {
   const invoice = await Invoice.findOne({ _id: req.params.id, companyId: req.companyId });
   if (!invoice) throw ApiError.notFound('Invoice not found');
-  if (!['draft', 'sent'].includes(invoice.status)) {
-    throw ApiError.badRequest('Only draft or unpaid invoices can be edited');
-  }
+  if (invoice.status === 'void') throw ApiError.badRequest('Void invoices cannot be edited');
+
   if (invoice.journalEntryId) {
-    throw ApiError.badRequest('Invoice has been posted to the ledger and can no longer be edited');
+    await accounting.voidJournalEntry(invoice.journalEntryId, req.companyId, req.user._id);
+    invoice.journalEntryId = undefined;
   }
 
   const { items, discount, companyId, customFields: rawCustomFields, ...rest } = req.body;
@@ -75,19 +72,19 @@ const update = asyncHandler(async (req, res) => {
     invoice.customFields = custom.value;
     invoice.markModified('customFields');
   }
-  const editable = ['clientId', 'vendorId', 'projectId', 'issueDate', 'dueDate', 'notes', 'terms', 'status'];
+  const editable = ['clientId', 'vendorId', 'projectId', 'headId', 'issueDate', 'dueDate', 'notes', 'terms', 'status'];
   for (const f of editable) if (rest[f] !== undefined) invoice[f] = rest[f];
-  if ((rest.clientId !== undefined || rest.vendorId !== undefined) && !invoice.clientId && !invoice.vendorId) {
-    throw ApiError.badRequest('Select a client or vendor');
-  }
   await invoice.save();
+  if (toDecimal(invoice.total).gt(0)) await postInvoice(invoice, req.user._id);
   return ApiResponse.ok(res, invoice);
 });
 
 const remove = asyncHandler(async (req, res) => {
   const invoice = await Invoice.findOne({ _id: req.params.id, companyId: req.companyId });
   if (!invoice) throw ApiError.notFound('Invoice not found');
-  if (invoice.journalEntryId) throw ApiError.badRequest('Cannot delete a posted invoice. Void it instead.');
+  if (invoice.journalEntryId) {
+    await accounting.voidJournalEntry(invoice.journalEntryId, req.companyId, req.user._id);
+  }
   await invoice.deleteOne();
   return ApiResponse.ok(res, { id: invoice._id }, null, 'Deleted');
 });
@@ -96,8 +93,9 @@ const send = asyncHandler(async (req, res) => {
   const invoice = await Invoice.findOne({ _id: req.params.id, companyId: req.companyId });
   if (!invoice) throw ApiError.notFound('Invoice not found');
   if (invoice.status === 'void') throw ApiError.badRequest('Cannot post a void invoice');
-  if (invoice.journalEntryId) throw ApiError.badRequest('Invoice already posted to ledger');
-  await postInvoice(invoice, req.user._id);
+  if (!invoice.journalEntryId) await postInvoice(invoice, req.user._id);
+  invoice.status = 'sent';
+  await invoice.save();
   await logActivity(req, { action: 'post', module: 'invoices', entityType: 'Invoice', entityId: invoice._id, description: `Posted invoice ${invoice.invoiceNumber}` });
   return ApiResponse.ok(res, invoice);
 });

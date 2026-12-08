@@ -11,7 +11,7 @@ const { logActivity } = require('../services/auditService');
 const base = buildCrud(Quotation, {
   searchFields: ['quotationNumber', 'notes'],
   filterFields: ['status', 'clientId', 'leadId'],
-  populate: ['clientId', 'leadId', 'items.headId', 'items.subHeadId'],
+  populate: ['clientId', 'leadId', 'headId', 'items.inventoryId', 'items.typeId'],
   module: 'quotations',
 });
 
@@ -51,7 +51,7 @@ const update = asyncHandler(async (req, res) => {
     quotation.discount = toDecimal128(totals.discount);
     quotation.total = toDecimal128(totals.total);
   }
-  const editable = ['clientId', 'leadId', 'issueDate', 'validUntil', 'status', 'notes', 'terms'];
+  const editable = ['clientId', 'leadId', 'headId', 'issueDate', 'validUntil', 'status', 'notes', 'terms'];
   for (const f of editable) if (rest[f] !== undefined) quotation[f] = rest[f];
   await quotation.save();
   return ApiResponse.ok(res, quotation);
@@ -68,6 +68,7 @@ const convert = asyncHandler(async (req, res) => {
     companyId: req.companyId,
     invoiceNumber,
     clientId: quotation.clientId,
+    headId: quotation.headId,
     quotationId: quotation._id,
     issueDate: new Date(),
     dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),

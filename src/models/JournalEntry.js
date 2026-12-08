@@ -4,7 +4,7 @@ const { toDecimal128 } = require('../utils/money');
 
 const journalLineSchema = new mongoose.Schema(
   {
-    accountId: { type: mongoose.Schema.Types.ObjectId, ref: 'ChartOfAccount', required: true },
+    accountId: { type: mongoose.Schema.Types.ObjectId, ref: 'AccountHead', required: true },
     description: { type: String },
     debit: {
       type: mongoose.Schema.Types.Decimal128,
